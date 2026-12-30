@@ -1,3 +1,7 @@
+CORRECTION 2026-12-29: the device is an IOSiX ELD, not a PT30 (PT30 is made by Pacific Track,
+a different manufacturer). This stream has no fuel field: f17 is HDOP, f7 is engine hours since
+engine start. File names keep the historical "pt30_" prefix. See README.md.
+
 PT30 Raw Data Export
 =====================
 
@@ -10,8 +14,8 @@ Source: IOSiX PT30 OBD-II/J1939 dongle
 Truck:  Unit 160, VIN 1XXXXXXXXXXXXXXXX (2024 Freightliner)
 Captured: 2026-04-23 through 2026-04-25 UTC
 Driver tokens captured:
-  - drv_ca9537005b892f40396c32cb (active session, 2026-04-24)
-  - drv_604cf0a3534330bffb1a9058 (prior session, 2026-04-23/24)
+  - drv_<redacted> (active session, 2026-04-24)
+  - drv_<redacted> (prior session, 2026-04-23/24)
 
 Files in this archive:
 ----------------------

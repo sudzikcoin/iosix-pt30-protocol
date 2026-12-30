@@ -1,23 +1,28 @@
-# IOSiX PT30 Raw Data — Reverse Engineering
+# IOSiX ELD Raw Data — Reverse Engineering
 
-> **🎉 STATUS: PROTOCOL DECODED** (2026-04-25)
+> **⚠️ CORRECTION (2026-12-29)**
 >
-> Field mapping resolved through statistical analysis of 5,665 CSV
-> samples across multiple driving modes. Key finding: **f17 is the
-> instantaneous fuel rate** (L/h × 0.1), not f7 as initially assumed
-> by the default mobile app SDK. See [Final Field Mapping](#-final-field-mapping-resolved) below.
+> Earlier versions of this README were wrong on two points:
 >
-> Detailed write-up: ["How We Reverse-Engineered the IOSiX PT30 Protocol"](https://suverse.io/news/iosix-pt30-protocol-reverse-engineering)
+> 1. **f17 is not the fuel rate — it is HDOP** (GPS horizontal dilution of precision, 0.1 resolution;
+>    `99.9` = degraded-fix sentinel). **f7 is not fuel either — it is engine hours since engine start**
+>    (0.05 h quantum). This stream carries **no fuel measurement** at all.
+> 2. **The device is an IOSiX ELD, not a "PT30".** IOSiX and Pacific Track are different
+>    manufacturers: the PT30 is a Pacific Track product with its own, different protocol. The `pt30_`
+>    prefix of the data file names below is historical and kept so existing links do not break.
+>
+> The field table and the sections below are corrected. The earlier write-up linked under Credits
+> repeats the old claims.
 
-Raw data captured from an IOSiX PT30 OBD-II/J1939 dongle
+Raw data captured from an IOSiX ELD (BLE J1939/OBD-II) dongle
 installed in a 2024 Freightliner Cascadia (Detroit DD15 engine).
 
-The PT30 streams data over BLE in a CSV-like format starting
+The device streams data over BLE in a CSV-like format starting
 with `Data: 1,` (engine running) or `Data: 0,` (engine off).
 This repo contains both raw BLE fragments and reassembled CSV
 lines for protocol analysis.
 
-## ✅ Final Field Mapping (RESOLVED)
+## Field Mapping (corrected 2026-12-29)
 
 | Field | Index | J1939 SPN | Units | Range | Description |
 |-------|-------|-----------|-------|-------|-------------|
@@ -27,7 +32,7 @@ lines for protocol analysis.
 | f4  | 3  | SPN 245 | miles | ~563000 | Lifetime odometer |
 | f5  | 4  | SPN 244 | miles | 0–389 | Trip distance (resets per session) |
 | f6  | 5  | SPN 247 | hours | 9011–9026 | Lifetime engine hours |
-| **f7**  | 6  | proprietary | **gallons** | 0–4.45 | **Cumulative trip fuel** (NOT instantaneous rate) |
+| **f7**  | 6  | — | **hours** | 0–4.45 | **Engine hours since engine start** (0.05 h quantum) — NOT fuel |
 | f8  | 7  | SPN 168 | volts | 12.47–14.13 | Battery voltage |
 | f9  | 8  | — | MM/DD/YY | — | Date string |
 | f10 | 9  | — | HH:MM:SS UTC | — | Time string |
@@ -36,82 +41,43 @@ lines for protocol analysis.
 | f13 | 12 | SPN 84  | km/h | 0–119 | Wheel speed (capped at 119) |
 | f14 | 13 | — | degrees | 0–358 | Compass heading |
 | f15 | 14 | SPN 523 | gear# | 0–10 | Current gear (0 = neutral) |
-| f16 | 15 | unknown | ? | -159–1200 | **Unresolved** — possibly multiplexed PGN |
-| **f17** | 16 | — | **L/h × 0.1** | 0–39.8 | **Instantaneous fuel rate** (sentinel 99.9 = no data) |
+| f16 | 15 | — | m | -159–1200 | GPS altitude |
+| **f17** | 16 | — | **—** | 0–39.8 | **HDOP** (0.1 resolution; 99.9 = degraded-fix sentinel) — NOT fuel rate |
 | f18 | 17 | — | seconds | 1398–48000 | Session counter (~1/sec, monotonic) |
 | f19 | 18 | — | constant | 349 | Packet type flag (always 349 for `Data: 1`) |
 
-## How to parse fuel rate correctly
+## Fuel: not in this stream
 
-The mobile app initially read f7 as `fuelRateGph` — this is wrong.
-f7 is a cumulative gallon counter that increments by 0.05 gallons
-every few minutes, producing nonsensical instantaneous rates.
+No field of this stream carries fuel. An earlier version of this README claimed f17 was the
+instantaneous fuel rate (L/h × 0.1) and f7 a cumulative fuel counter, based on a correlation with
+gear at highway speed. Both claims were wrong: f17 is HDOP and f7 is engine hours since engine start
+(see the table). Fuel use for an IOSiX-equipped truck can only be estimated (for example from a
+road-load model and the odometer/engine-hour counters), not read from this stream.
 
-The correct field is **f17**, with the formula:
+## f16
 
-```typescript
-const f17 = parseFloat(fields[16]); // 0-based array index
-
-let fuelRateGph: number | null = null;
-if (!isNaN(f17) && f17 < 90) {
-  // f17 is L/h × 0.1, convert to gal/h
-  const litersPerHour = f17 * 10;
-  fuelRateGph = litersPerHour / 3.785;
-
-  // Sanity clamp (DD15 max ~12 gal/h at full load)
-  if (fuelRateGph > 12 || fuelRateGph < 0) {
-    fuelRateGph = null;
-  }
-}
-// f17 >= 90 → sentinel value, data unavailable
-```
-
-## Verification: how we know f17 is fuel rate
-
-Statistical correlation across 5,665 samples shows monotonic
-relationship between f17 and engine load proxies. Highway cruise
-(80–120 km/h), grouped by gear:
-
-| Gear            | f17 median | L/h  | gal/h | Real-world expectation |
-|-----------------|------------|------|-------|------------------------|
-| 10 (overdrive)  | 0.80       | 8.0  | 2.1   | ✅ Low RPM cruise      |
-| 9               | 0.90       | 9.0  | 2.4   | ✅                     |
-| 8               | 0.90       | 9.0  | 2.4   | ✅                     |
-| 7               | 1.20       | 12.0 | 3.2   | ✅                     |
-| 6               | 1.40       | 14.0 | 3.7   | ✅                     |
-| 5               | 1.50       | 15.0 | 4.0   | ✅                     |
-| 4               | 1.80       | 18.0 | 4.8   | ✅                     |
-
-Lower gear at the same speed = higher RPM = higher fuel
-consumption. The pattern matches DD15 specifications exactly.
-
-## Still unresolved: f16
-
-Field f16 shows non-monotonic behavior across all engine states
-(range -159 to 1200, including negatives). Hypothesis: it may be
-a multiplexed PGN where the source rotates between different SAE
-J1939 parameters. Without IOSiX firmware documentation this cannot
-be confirmed. PRs welcome.
+f16 is the GPS altitude in metres (negative values are possible near or below sea level and on a
+poor fix). It goes empty together with the rest of the GPS block (f11–f17) when the fix is lost.
 
 ## Credits
 
 Decoded by [SuVerse](https://suverse.io) team during operational
 deployment in Felix Transport fleet. Detailed write-up:
-["How we reverse-engineered the IOSiX PT30 protocol"](https://suverse.io/news/iosix-pt30-protocol-reverse-engineering).
+["How we reverse-engineered the IOSiX protocol"](https://suverse.io/news/iosix-pt30-protocol-reverse-engineering) (written before the correction above; it repeats the f17-is-fuel claim).
 
 ## Investigation context
 
-The default mobile app SDK shipped with the PT30 reads field
-**f7** and labels it as `fuelRateGph`. On a Detroit DD15 in a
+Our mobile app initially read field
+**f7** and labelled it as `fuelRateGph`. On a Detroit DD15 in a
 loaded semi-truck, this produced physically impossible readings
 — around 3.4 gal/h at idle (real range 0.5–0.9 gal/h) and 2.4
 gal/h at 65 mph cruise (real range 3.5–5 gal/h). Investigating
 which field actually carries instantaneous fuel rate (SAE J1939
 PGN 65266 / SPN 183) was the goal that produced this dataset.
 
-The resolution above (f17 in L/h × 0.1) was confirmed by
-correlating field values with engine load proxies across 5,665
-samples grouped by gear, RPM, and vehicle speed.
+The answer is that this stream has no fuel field: f7 is engine hours since
+engine start and f17 is HDOP. The earlier "f17 = fuel rate" conclusion came from a
+spurious correlation with gear and is withdrawn (see the correction at the top).
 
 ## BLE protocol notes
 
@@ -126,10 +92,10 @@ samples grouped by gear, RPM, and vehicle speed.
 
 The mobile app (Expo/React Native, `react-native-ble-plx`)
 currently uses a `parseCycle` function expecting a 7-line cycle
-(`PACKET_CYCLE_SIZE = 7`), but the PT30 emits single-line CSV
+(`PACKET_CYCLE_SIZE = 7`), but the device emits single-line CSV
 per record. The app accidentally works for RPM because BLE
 fragmentation aligns with field boundaries by coincidence — but
-this is fragile and breaks for fuel rate parsing.
+this is fragile.
 
 ## Files
 
@@ -167,7 +133,8 @@ stream.
 - **Truck:** 2024 Freightliner Cascadia
 - **Engine:** Detroit Diesel DD15 (~12.8L displacement)
 - **VIN:** `1XXXXXXXXXXXXXXXX`
-- **Dongle:** IOSiX PT30 (BLE-equipped J1939/OBD-II reader)
+- **Dongle:** IOSiX ELD (BLE-equipped J1939/OBD-II reader). Not a Pacific Track PT30 — that is a
+  different manufacturer's device with a different protocol.
 
 ## Reproducing the decode
 
@@ -181,7 +148,7 @@ Both scripts expect the jsonl files in the same directory.
 ## Disclaimer
 
 This repository documents protocol observations made through normal
-operational use of legally purchased IOSiX PT30 hardware in our
+operational use of legally purchased IOSiX hardware in our
 fleet. No firmware was decompiled, no protected technical measures
 were circumvented. Published in good faith under interoperability
 provisions (DMCA §1201(f), EU Software Directive Article 6) for
